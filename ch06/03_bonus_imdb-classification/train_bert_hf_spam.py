@@ -79,20 +79,20 @@ def download_and_unzip(url, zip_path, extract_to, new_file_path):
     print(f"File downloaded and saved as {new_file_path}")
 
 
-def random_split(df, train_frac, validation_frac):
+def random_split(df, train_frac, val_frac):
     # Shuffle the entire DataFrame
     df = df.sample(frac=1, random_state=123).reset_index(drop=True)
 
     # Calculate split indices
     train_end = int(len(df) * train_frac)
-    validation_end = train_end + int(len(df) * validation_frac)
+    val_end = train_end + int(len(df) * val_frac)
 
     # Split the DataFrame
     train_df = df[:train_end]
-    validation_df = df[train_end:validation_end]
-    test_df = df[validation_end:]
+    val_df = df[train_end:val_end]
+    test_df = df[val_end:]
 
-    return train_df, validation_df, test_df
+    return train_df, val_df, test_df
 
 
 def create_dataset_csvs(new_file_path):
@@ -106,9 +106,9 @@ def create_dataset_csvs(new_file_path):
     balanced_df["Label"] = balanced_df["Label"].map({"ham": 0, "spam": 1})
 
     # Sample and save csv files
-    train_df, validation_df, test_df = random_split(balanced_df, 0.7, 0.1)
+    train_df, val_df, test_df = random_split(balanced_df, 0.7, 0.1)
     train_df.to_csv("train.csv", index=None)
-    validation_df.to_csv("validation.csv", index=None)
+    val_df.to_csv("validation.csv", index=None)
     test_df.to_csv("test.csv", index=None)
 
 
@@ -272,7 +272,7 @@ def train_classifier_simple(model, train_loader, val_loader, optimizer, device, 
 
 if __name__ == "__main__":
 
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument(
         "--trainable_layers",
         type=str,
@@ -325,13 +325,15 @@ if __name__ == "__main__":
         model = AutoModelForSequenceClassification.from_pretrained(
             "distilbert-base-uncased", num_labels=2
         )
-        model.out_head = torch.nn.Linear(in_features=768, out_features=2)
+        model.classifier = torch.nn.Linear(in_features=768, out_features=2)
         for param in model.parameters():
             param.requires_grad = False
         if args.trainable_layers == "last_layer":
-            for param in model.out_head.parameters():
+            for param in model.classifier.parameters():
                 param.requires_grad = True
         elif args.trainable_layers == "last_block":
+            for param in model.classifier.parameters():
+                param.requires_grad = True
             for param in model.pre_classifier.parameters():
                 param.requires_grad = True
             for param in model.distilbert.transformer.layer[-1].parameters():

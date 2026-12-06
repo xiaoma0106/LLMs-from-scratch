@@ -130,20 +130,20 @@ def download_and_unzip(url, zip_path, extract_to, new_file_path):
     print(f"File downloaded and saved as {new_file_path}")
 
 
-def random_split(df, train_frac, validation_frac):
+def random_split(df, train_frac, val_frac):
     # Shuffle the entire DataFrame
     df = df.sample(frac=1, random_state=123).reset_index(drop=True)
 
     # Calculate split indices
     train_end = int(len(df) * train_frac)
-    validation_end = train_end + int(len(df) * validation_frac)
+    val_end = train_end + int(len(df) * val_frac)
 
     # Split the DataFrame
     train_df = df[:train_end]
-    validation_df = df[train_end:validation_end]
-    test_df = df[validation_end:]
+    val_df = df[train_end:val_end]
+    test_df = df[val_end:]
 
-    return train_df, validation_df, test_df
+    return train_df, val_df, test_df
 
 
 def create_dataset_csvs(new_file_path):
@@ -157,9 +157,9 @@ def create_dataset_csvs(new_file_path):
     balanced_df["Label"] = balanced_df["Label"].map({"ham": 0, "spam": 1})
 
     # Sample and save csv files
-    train_df, validation_df, test_df = random_split(balanced_df, 0.7, 0.1)
+    train_df, val_df, test_df = random_split(balanced_df, 0.7, 0.1)
     train_df.to_csv("train.csv", index=None)
-    validation_df.to_csv("validation.csv", index=None)
+    val_df.to_csv("validation.csv", index=None)
     test_df.to_csv("test.csv", index=None)
 
 
@@ -405,12 +405,12 @@ def replace_linear_with_lora(model, rank, alpha, alternative=False):
                 setattr(model, name, LinearWithLoRA(module, rank, alpha))
         else:
             # Recursively apply the same function to child modules
-            replace_linear_with_lora(module, rank, alpha)
+            replace_linear_with_lora(module, rank, alpha, alternative)
 
 
 if __name__ == "__main__":
 
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument(
         "--model_size",
         type=str,
@@ -446,7 +446,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--average_embeddings",
-        action='store_true',
+        action="store_true",
         default=False,
         help=(
             "Average the output embeddings from all tokens instead of using"
@@ -480,7 +480,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--no_padding",
-        action='store_true',
+        action="store_true",
         default=False,
         help=(
             "Disable padding, which means each example may have a different length."
@@ -517,7 +517,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--disable_causal_mask",
-        action='store_true',
+        action="store_true",
         default=False,
         help=(
             "Disables the causal attention mask."
@@ -611,7 +611,7 @@ if __name__ == "__main__":
     base_path = Path(".")
     file_names = ["train.csv", "validation.csv", "test.csv"]
     all_exist = all((base_path / file_name).exists() for file_name in file_names)
-    
+
     if not all_exist:
         try:
             download_and_unzip(url, zip_path, extract_to, new_file_path)

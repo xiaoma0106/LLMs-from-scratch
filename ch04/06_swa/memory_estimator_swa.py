@@ -17,12 +17,12 @@ DTYPE_BYTES = {
 }
 
 
-def bytes_convert(n):
+def convert_bytes(n):
     gb = n / (1000 ** 3)
     return f"{gb:,.2f} GB"
 
 
-def kv_bytes_per_layer(batch, context_length, head_dim, n_kv_heads, bytes_per_elem):
+def calc_kv_bytes_per_layer(batch, context_length, head_dim, n_kv_heads, bytes_per_elem):
     # KV = batch * tokens * head_dim * n_kv_heads * 2 (K,V) * bytes
     return batch * context_length * head_dim * n_kv_heads * 2 * bytes_per_elem
 
@@ -55,7 +55,9 @@ def estimate_totals(context_length, sliding_window_size, emb_dim, n_heads, n_lay
     bytes_per_elem = DTYPE_BYTES[dtype]
     head_dim = math.ceil(emb_dim / n_heads)
     n_kv_heads_mha = n_heads
-    n_kv_heads_gqa = n_heads // n_kv_groups
+    # n_kv_groups is the number of key-value heads (see GroupedQueryAttention
+    # in ../04_gqa/gpt_with_kv_gqa.py, where W_key/W_value project to n_kv_groups * head_dim)
+    n_kv_heads_gqa = n_kv_groups
 
     a_swa, b_full = parse_ratio(swa_ratio)
     n_swa_layers, n_full_layers = distribute_layers(n_layers, a_swa, b_full)
@@ -64,10 +66,10 @@ def estimate_totals(context_length, sliding_window_size, emb_dim, n_heads, n_lay
     L = context_length
 
     # Per-layer costs
-    per_mha_full = kv_bytes_per_layer(batch_size, L, head_dim, n_kv_heads_mha, bytes_per_elem)
-    per_gqa_full = kv_bytes_per_layer(batch_size, L, head_dim, n_kv_heads_gqa, bytes_per_elem)
-    per_mha_swa = kv_bytes_per_layer(batch_size, eff_W, head_dim, n_kv_heads_mha, bytes_per_elem)
-    per_gqa_swa = kv_bytes_per_layer(batch_size, eff_W, head_dim, n_kv_heads_gqa, bytes_per_elem)
+    per_mha_full = calc_kv_bytes_per_layer(batch_size, L, head_dim, n_kv_heads_mha, bytes_per_elem)
+    per_gqa_full = calc_kv_bytes_per_layer(batch_size, L, head_dim, n_kv_heads_gqa, bytes_per_elem)
+    per_mha_swa = calc_kv_bytes_per_layer(batch_size, eff_W, head_dim, n_kv_heads_mha, bytes_per_elem)
+    per_gqa_swa = calc_kv_bytes_per_layer(batch_size, eff_W, head_dim, n_kv_heads_gqa, bytes_per_elem)
 
     # Totals
     total_mha_allfull = per_mha_full * n_layers
@@ -90,7 +92,7 @@ def estimate_totals(context_length, sliding_window_size, emb_dim, n_heads, n_lay
 
 
 def main():
-    p = argparse.ArgumentParser(description="Estimate KV-cache memory for MHA/GQA with SWA layer ratio")
+    p = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter, description="Estimate KV-cache memory for MHA/GQA with SWA layer ratio")
     p.add_argument("--context_length", default=1024, type=int)
     p.add_argument("--sliding_window_size", required=True, type=int,
                    help="SWA window size W per SWA layer.")
@@ -98,7 +100,7 @@ def main():
     p.add_argument("--n_heads", required=True, type=int)
     p.add_argument("--n_layers", required=True, type=int)
     p.add_argument("--n_kv_groups", required=True, type=int,
-                   help="GQA groups; 1 means MHA-equivalent KV heads.")
+                   help="Number of GQA key-value heads; n_kv_groups = n_heads is MHA-equivalent, 1 is multi-query attention.")
     p.add_argument("--batch_size", default=1, type=int)
     p.add_argument("--dtype", choices=DTYPE_BYTES.keys(), default="fp16")
     p.add_argument("--swa_ratio", default="1:0",
@@ -140,10 +142,10 @@ def main():
     print()
 
     print("==== KV-cache totals across all layers ====")
-    print(f"MHA KV total           : {bytes_convert(res['total_mha_allfull'])}")
-    print(f"GQA KV total           : {bytes_convert(res['total_gqa_allfull'])}")
-    print(f"MHA + SWA (ratio {args.swa_ratio})  : {bytes_convert(res['total_mixed_mha'])}")
-    print(f"GQA + SWA (ratio {args.swa_ratio})  : {bytes_convert(res['total_mixed_gqa'])}")
+    print(f"MHA KV total           : {convert_bytes(res['total_mha_allfull'])}")
+    print(f"GQA KV total           : {convert_bytes(res['total_gqa_allfull'])}")
+    print(f"MHA + SWA (ratio {args.swa_ratio})  : {convert_bytes(res['total_mixed_mha'])}")
+    print(f"GQA + SWA (ratio {args.swa_ratio})  : {convert_bytes(res['total_mixed_gqa'])}")
     print()
 
 

@@ -20,7 +20,7 @@ For an easy way to use the Llama 3.2 1B and 3B models, you can also use the `llm
 #### 1) Installation
 
 ```bash
-pip install llms_from_scratch blobfile
+pip install "llms-from-scratch>=1.0.20,<2.0" blobfile
 ```
 
 (Note that `blobfile` is needed to load the tokenizer.)
@@ -223,7 +223,7 @@ The following table shows a performance comparison on an A100 for consequent `ge
 | Llama3ModelFast | 177        | 3.61 GB |
 
 &nbsp;
-#### Pro tip 3: speed up inference with compilation
+#### Pro tip 3: speed up inference with KV cache
 
 You can significantly boost inference performance using the KV cache `Llama3Model` drop-in replacement when running the model on a CPU. (See my [Understanding and Coding the KV Cache in LLMs from Scratch](https://magazine.sebastianraschka.com/p/coding-the-kv-cache-in-llms) article to learn more about KV caches.)
 
@@ -241,7 +241,7 @@ token_ids = generate_text_simple(
 )
 ```
 
-Note that the peak memory usage is only listed for Nvidia CUDA devices, as it is easier to calculate. However, the memory usage on other devices is likely similar as it uses a similar precision format, and the KV cache storage results in even lower memory usage here for the generated 150-token text (however, different devices may implement matrix multiplication differently and may result in different peak memory requirements; and KV-cache memory may increase prohibitively for longer contexts lengths).
+Note that the peak memory usage is only listed for Nvidia CUDA devices, as it is easier to calculate. However, the memory usage on other devices is likely similar as it uses a similar precision format, and the KV cache storage results in even lower memory usage here for the generated 150-token text (however, different devices may implement matrix multiplication differently and may result in different peak memory requirements; and KV-cache memory may increase prohibitively for longer context lengths).
 
 | Model       | Mode              | Hardware        | Tokens/sec | GPU Memory (VRAM) |
 | ----------- | ----------------- | --------------- | ---------- | ----------------- |

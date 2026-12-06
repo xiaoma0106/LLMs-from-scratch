@@ -56,24 +56,32 @@ class MultiHeadAttentionWithSWA(nn.Module):
         ####################################################
         # KV cache-related
         if use_cache:
-            old_len = 0 if self.cache_k is None else self.cache_k.size(1)
-            if self.cache_k is None:
-                self.cache_k, self.cache_v = keys_new, values_new
+            old_cache_k, old_cache_v = self.cache_k, self.cache_v
+            old_len = 0 if old_cache_k is None else old_cache_k.size(1)
+            if old_cache_k is None:
+                combined_k, combined_v = keys_new, values_new
             else:
-                self.cache_k = torch.cat([self.cache_k, keys_new], dim=1)
-                self.cache_v = torch.cat([self.cache_v, values_new], dim=1)
-            # Left-trim to sliding window if configured
+                combined_k = torch.cat([old_cache_k, keys_new], dim=1)
+                combined_v = torch.cat([old_cache_v, values_new], dim=1)
+
+            keys, values = combined_k, combined_v
             if self.sliding_window_size is not None:
-                if self.cache_k.size(1) > self.sliding_window_size:
-                    self.cache_k = self.cache_k[:, -self.sliding_window_size:, :, :]
-                    self.cache_v = self.cache_v[:, -self.sliding_window_size:, :, :]
-            # Compute absolute start positions for mask
-            total_len = old_len + num_tokens
-            k_len_now = self.cache_k.size(1)
-            dropped = max(0, total_len - k_len_now)
+                # During chunked prefill we need up to W-1 older keys plus the whole
+                # current chunk (so the earliest queries in the chunk keep their full
+                # sliding-window context)
+                attn_keep = min(keys.size(1), self.sliding_window_size + num_tokens - 1)
+                keys = keys[:, -attn_keep:, :, :]
+                values = values[:, -attn_keep:, :, :]
+
+                cache_keep = min(combined_k.size(1), self.sliding_window_size)
+                self.cache_k = combined_k[:, -cache_keep:, :, :]
+                self.cache_v = combined_v[:, -cache_keep:, :, :]
+            else:
+                self.cache_k, self.cache_v = combined_k, combined_v
+
+            dropped = combined_k.size(1) - keys.size(1)
             k_start_pos_abs = (self.ptr_current_pos - old_len) + dropped
             q_start_pos_abs = self.ptr_current_pos
-            keys, values = self.cache_k, self.cache_v
         else:
             keys, values = keys_new, values_new
         ####################################################
@@ -286,21 +294,31 @@ class GPTModel(nn.Module):
 def generate_text_simple_cached(model, idx, max_new_tokens,
                                 context_size=None, use_cache=True):
     model.eval()
-    ctx_len = context_size or model.pos_emb.num_embeddings
+    model_limit = model.pos_emb.num_embeddings
+    ctx_len = min(context_size or model_limit, model_limit)
 
     with torch.no_grad():
         if use_cache:
+            # Each generated token is fed back into the model to predict the next one,
+            # except the last token, where generation stops. This means only
+            # max_new_tokens - 1 generated tokens need space in the KV cache.
+            prompt_len = min(idx.shape[1], ctx_len)
+            assert prompt_len + max(0, max_new_tokens - 1) <= ctx_len, (
+                "Prompt tokens plus cached generated tokens exceed context length; "
+                "the KV cache path cannot slide the window."
+            )
             # Init cache with full prompt
             model.reset_kv_cache()
             logits = model(idx[:, -ctx_len:], use_cache=True)
 
-            for _ in range(max_new_tokens):
+            for step in range(max_new_tokens):
                 # a) pick the token with the highest log-probability (greedy sampling)
                 next_idx = logits[:, -1].argmax(dim=-1, keepdim=True)
                 # b) append it to the running sequence
                 idx = torch.cat([idx, next_idx], dim=1)
                 # c) feed model only the new token
-                logits = model(next_idx, use_cache=True)
+                if step + 1 < max_new_tokens:  # Skips the forward pass after the last token is generated
+                    logits = model(next_idx, use_cache=True)
         else:
             for _ in range(max_new_tokens):
                 logits = model(idx[:, -ctx_len:], use_cache=False)
@@ -311,7 +329,7 @@ def generate_text_simple_cached(model, idx, max_new_tokens,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run GPT with standard multi-head attention.")
+    parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter, description="Run GPT with standard multi-head attention.")
     parser.add_argument("--emb_dim", type=int, default=768, help="Model embedding dimension.")
     parser.add_argument("--n_heads", type=int, default=12, help="Number of attention heads.")
     parser.add_argument("--n_layers", type=int, default=12, help="Number of transformer blocks.")
@@ -370,7 +388,8 @@ def main():
     print("Output text:", decoded_text)
 
     print(f"\nTime: {total_time:.2f} sec")
-    print(f"{int(len(token_ids[0])/total_time)} tokens/sec")
+    new_tokens = token_ids.shape[1] - encoded_tensor.shape[1]
+    print(f"{int(new_tokens/total_time)} tokens/sec")
     if torch.cuda.is_available():
         max_mem_bytes = torch.cuda.max_memory_allocated()
         max_mem_gb = max_mem_bytes / (1024 ** 3)

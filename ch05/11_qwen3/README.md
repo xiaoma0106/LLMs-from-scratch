@@ -36,7 +36,7 @@ For an easy way to use the Qwen3 from-scratch implementation, you can also use t
 #### 1) Installation
 
 ```bash
-pip install llms_from_scratch tokenizers
+pip install "llms-from-scratch>=1.0.20,<2.0" tokenizers
 ```
 
 &nbsp;
@@ -342,7 +342,7 @@ token_ids = generate_text_simple(
 )
 ```
 
-Note that the peak memory usage is only listed for Nvidia CUDA devices, as it is easier to calculate. However, the memory usage on other devices is likely similar as it uses a similar precision format, and the KV cache storage results in even lower memory usage here for the generated 150-token text (however, different devices may implement matrix multiplication differently and may result in different peak memory requirements; and KV-cache memory may increase prohibitively for longer contexts lengths).
+Note that the peak memory usage is only listed for Nvidia CUDA devices, as it is easier to calculate. However, the memory usage on other devices is likely similar as it uses a similar precision format, and the KV cache storage results in even lower memory usage here for the generated 150-token text (however, different devices may implement matrix multiplication differently and may result in different peak memory requirements; and KV-cache memory may increase prohibitively for longer context lengths).
 
 | Model           | Mode              | Hardware        | Tokens/sec | GPU Memory (VRAM) |
 | --------------- | ----------------- | --------------- | ---------- | ----------------- |

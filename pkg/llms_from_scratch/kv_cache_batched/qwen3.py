@@ -7,6 +7,7 @@ from .utils import KVCache   # noqa: F401
 from ..qwen3 import (   # noqa: F401
     QWEN_CONFIG_06_B, QWEN3_CONFIG_1_7B, QWEN3_CONFIG_4B,
     QWEN3_CONFIG_8B, QWEN3_CONFIG_14B, QWEN3_CONFIG_32B,
+    MoEFeedForward,
     Qwen3Tokenizer, load_weights_into_qwen,
     download_from_huggingface,
     download_from_huggingface_from_snapshots
@@ -54,6 +55,16 @@ class Qwen3Model(nn.Module):
             pos_start = start_pos
             pos_end = pos_start + num_tokens
             max_len = pos_end.max().item()
+        else:
+            pos_start = torch.zeros(B, dtype=torch.long, device=device)
+            max_len = num_tokens
+        if max_len > self.cfg["context_length"]:
+            raise ValueError(
+                f"Sequence length {max_len} exceeds the model's context length "
+                f"of {self.cfg['context_length']} tokens."
+            )
+
+        if cache is not None:
             full_mask = torch.triu(
                 torch.ones(max_len, max_len, device=device, dtype=torch.bool), diagonal=1
             )
@@ -62,7 +73,6 @@ class Qwen3Model(nn.Module):
                 ps, pe = pos_start[i].item(), pos_end[i].item()
                 mask[i, 0] = full_mask[ps:pe, :pe]
         else:
-            pos_start = torch.zeros(B, dtype=torch.long, device=device)
             mask = torch.triu(
                 torch.ones(num_tokens, num_tokens, device=device, dtype=torch.bool), diagonal=1
             )[None, None, :, :]
@@ -93,7 +103,10 @@ class TransformerBlock(nn.Module):
             qk_norm=cfg["qk_norm"],
             dtype=cfg["dtype"]
         )
-        self.ff = FeedForward(cfg)
+        if "num_experts" in cfg and cfg["num_experts"] > 0:
+            self.ff = MoEFeedForward(cfg)
+        else:
+            self.ff = FeedForward(cfg)
         self.norm1 = RMSNorm(cfg["emb_dim"], eps=1e-6)
         self.norm2 = RMSNorm(cfg["emb_dim"], eps=1e-6)
 

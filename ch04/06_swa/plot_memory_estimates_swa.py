@@ -8,10 +8,13 @@
 # This script mirrors the style and structure of plot_memory_estimates_mla.py.
 
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+
+from memory_estimator_swa import distribute_layers
 
 
 # Bytes per element
@@ -24,7 +27,7 @@ DTYPE_BYTES = {
 }
 
 
-def bytes_to_gb(n_bytes):
+def convert_bytes_to_gb(n_bytes):
     return n_bytes / (1000.0 ** 3)
 
 
@@ -39,43 +42,44 @@ def parse_ratio(ratio_str):
         raise ValueError("--swa_ratio must be in the form 'a:b' with nonnegative integers and a+b>0")
 
 
-def kv_bytes_total_mha(batch, context_length, emb_dim, n_layers, bytes_per_elem):
-    # For MHA, n_kv_heads = n_heads, which cancels out:
-    # total = B * L * E * 2 (K,V) * bytes * n_layers
-    return batch * context_length * emb_dim * 2 * bytes_per_elem * n_layers
+def calc_kv_bytes_total_mha(batch, context_length, emb_dim, n_heads, n_layers, bytes_per_elem):
+    # Match the estimator when emb_dim / n_heads requires rounding.
+    head_dim = math.ceil(emb_dim / n_heads)
+    return batch * context_length * head_dim * n_heads * 2 * bytes_per_elem * n_layers
 
 
-def kv_bytes_total_gqa(
-    batch, context_length, emb_dim, n_layers, bytes_per_elem, n_kv_groups
+def calc_kv_bytes_total_gqa(
+    batch, context_length, emb_dim, n_heads, n_layers, bytes_per_elem, n_kv_groups
 ):
-    # For GQA, n_kv_heads = n_heads / n_kv_groups
-    # => scale the MHA total by 1 / n_kv_groups
-    base = kv_bytes_total_mha(batch, context_length, emb_dim, n_layers, bytes_per_elem)
-    return base / n_kv_groups
+    # n_kv_groups is the number of key-value heads (see GroupedQueryAttention
+    # in ../04_gqa/gpt_with_kv_gqa.py, where W_key/W_value project to n_kv_groups * head_dim)
+    # => scale the MHA total by n_kv_groups / n_heads
+    base = calc_kv_bytes_total_mha(batch, context_length, emb_dim, n_heads, n_layers, bytes_per_elem)
+    return base * (n_kv_groups / n_heads)
 
 
-def kv_bytes_total_mha_swa(
-    batch, context_length, emb_dim, n_layers, bytes_per_elem, window, swa_ratio
+def calc_kv_bytes_total_mha_swa(
+    batch, context_length, emb_dim, n_heads, n_layers, bytes_per_elem, window, swa_ratio
 ):
     # Split layers into SWA vs Full
     a, b = parse_ratio(swa_ratio)
-    total_blocks = a + b
-    n_swa_layers = int(round(n_layers * (a / total_blocks)))
-    n_full_layers = n_layers - n_swa_layers
+    n_swa_layers, n_full_layers = distribute_layers(n_layers, a, b)
+    window = min(context_length, window)
 
-    total_full = kv_bytes_total_mha(
-        batch, context_length, emb_dim, n_full_layers, bytes_per_elem
+    total_full = calc_kv_bytes_total_mha(
+        batch, context_length, emb_dim, n_heads, n_full_layers, bytes_per_elem
     )
-    total_swa = kv_bytes_total_mha(
-        batch, window, emb_dim, n_swa_layers, bytes_per_elem
+    total_swa = calc_kv_bytes_total_mha(
+        batch, window, emb_dim, n_heads, n_swa_layers, bytes_per_elem
     )
     return total_full + total_swa
 
 
-def kv_bytes_total_gqa_swa(
+def calc_kv_bytes_total_gqa_swa(
     batch,
     context_length,
     emb_dim,
+    n_heads,
     n_layers,
     bytes_per_elem,
     n_kv_groups,
@@ -83,26 +87,26 @@ def kv_bytes_total_gqa_swa(
     swa_ratio,
 ):
     a, b = parse_ratio(swa_ratio)
-    total_blocks = a + b
-    n_swa_layers = int(round(n_layers * (a / total_blocks)))
-    n_full_layers = n_layers - n_swa_layers
+    n_swa_layers, n_full_layers = distribute_layers(n_layers, a, b)
+    window = min(context_length, window)
 
-    total_full = kv_bytes_total_gqa(
+    total_full = calc_kv_bytes_total_gqa(
         batch,
         context_length,
         emb_dim,
+        n_heads,
         n_full_layers,
         bytes_per_elem,
         n_kv_groups,
     )
-    total_swa = kv_bytes_total_gqa(
-        batch, window, emb_dim, n_swa_layers, bytes_per_elem, n_kv_groups
+    total_swa = calc_kv_bytes_total_gqa(
+        batch, window, emb_dim, n_heads, n_swa_layers, bytes_per_elem, n_kv_groups
     )
     return total_full + total_swa
 
 
 def main():
-    p = argparse.ArgumentParser(
+    p = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description="KV-cache vs Context Length — MHA vs GQA with SWA overlays"
     )
     p.add_argument("--emb_dim", type=int, required=True)
@@ -144,41 +148,43 @@ def main():
         ] = []
 
     for L in context_lengths:
-        total_mha = kv_bytes_total_mha(
-            batch_size, L, emb_dim, n_layers, bytes_per_elem
+        total_mha = calc_kv_bytes_total_mha(
+            batch_size, L, emb_dim, n_heads, n_layers, bytes_per_elem
         )
-        total_mha_swa = kv_bytes_total_mha_swa(
+        total_mha_swa = calc_kv_bytes_total_mha_swa(
             batch_size,
             L,
             emb_dim,
+            n_heads,
             n_layers,
             bytes_per_elem,
             window=args.sliding_window_size,
             swa_ratio=args.swa_ratio,
         )
-        series["MHA (KV total)"].append(bytes_to_gb(total_mha))
+        series["MHA (KV total)"].append(convert_bytes_to_gb(total_mha))
         series[
             f"SWA on MHA (ratio {args.swa_ratio}, W={args.sliding_window_size})"
-        ].append(bytes_to_gb(total_mha_swa))
+        ].append(convert_bytes_to_gb(total_mha_swa))
 
         if valid_g4:
-            total_gqa = kv_bytes_total_gqa(
-                batch_size, L, emb_dim, n_layers, bytes_per_elem, n_kv_groups=kv_groups
+            total_gqa = calc_kv_bytes_total_gqa(
+                batch_size, L, emb_dim, n_heads, n_layers, bytes_per_elem, n_kv_groups=kv_groups
             )
-            total_gqa_swa = kv_bytes_total_gqa_swa(
+            total_gqa_swa = calc_kv_bytes_total_gqa_swa(
                 batch_size,
                 L,
                 emb_dim,
+                n_heads,
                 n_layers,
                 bytes_per_elem,
                 n_kv_groups=kv_groups,
                 window=args.sliding_window_size,
                 swa_ratio=args.swa_ratio,
             )
-            series["GQA kv_groups=4 (full)"].append(bytes_to_gb(total_gqa))
+            series["GQA kv_groups=4 (full)"].append(convert_bytes_to_gb(total_gqa))
             series[
                 f"SWA on GQA kv_groups=4 (ratio {args.swa_ratio}, W={args.sliding_window_size})"
-            ].append(bytes_to_gb(total_gqa_swa))
+            ].append(convert_bytes_to_gb(total_gqa_swa))
 
     plt.figure(figsize=(10, 5))
     x = np.array(context_lengths, dtype=float)
@@ -201,22 +207,22 @@ def main():
         else:
             color = None
 
-        plt.plot(x, y, marker="o", label=label, linestyle=linestyle, color=color)
+        plt.plot(x, y, label=label, linestyle=linestyle, color=color)
 
     plt.xscale("log")
-    plt.xlabel("context_length (log scale)")
+    plt.xlabel("Context length (tokens, log scale)")
     plt.ylabel("Total KV cache (GB)")
     plt.title(
-        "KV-cache vs Context Length — MHA vs GQA (SWA overlays)\n"
+        "Sliding windows and GQA reduce KV-cache memory\n"
         f"(n_heads={n_heads}, emb_dim={emb_dim}, n_layers={n_layers}, "
         f"batch={batch_size}, dtype={args.dtype}; "
         f"SWA ratio={args.swa_ratio}, W={args.sliding_window_size})",
         fontsize=8,
     )
-    plt.grid(True, which="both")
+    plt.grid(True, which="major", color="#dddddd", linewidth=0.5)
     plt.legend()
     plt.tight_layout()
-    plt.savefig(args.output)
+    plt.savefig(args.output, dpi=200)
     plt.close()
 
     if not valid_g4:

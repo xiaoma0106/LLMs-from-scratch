@@ -65,7 +65,7 @@ class Llama3Model(nn.Module):
         self.final_norm = nn.RMSNorm(cfg["emb_dim"], eps=1e-5, dtype=cfg["dtype"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False, dtype=cfg["dtype"])
 
-        # Reusuable utilities
+        # Reusable utilities
         cos, sin = compute_rope_params(
             head_dim=cfg["emb_dim"] // cfg["n_heads"],
             theta_base=cfg["rope_base"],
@@ -82,15 +82,20 @@ class Llama3Model(nn.Module):
         x = tok_embeds
 
         num_tokens = x.shape[1]
+        pos_start = self.current_pos if cache is not None else 0
+        pos_end = pos_start + num_tokens
+        if pos_end > self.cfg["context_length"]:
+            raise ValueError(
+                f"Sequence length {pos_end} exceeds the model's context length "
+                f"of {self.cfg['context_length']} tokens."
+            )
+
         if cache is not None:
-            pos_start = self.current_pos
-            pos_end = pos_start + num_tokens
             self.current_pos = pos_end
             mask = torch.triu(
                 torch.ones(pos_end, pos_end, device=x.device, dtype=torch.bool), diagonal=1
             )[pos_start:pos_end, :pos_end]
         else:
-            pos_start = 0  # Not strictly necessary but helps torch.compile
             mask = torch.triu(
                 torch.ones(num_tokens, num_tokens, device=x.device, dtype=torch.bool), diagonal=1
             )
@@ -323,7 +328,7 @@ class Llama3Tokenizer:
             "<|eot_id|>": 128009,
         }
         self.special.update({f"<|reserved_{i}|>": 128002 + i
-                             for i in range(256)
+                             for i in range(254)  # IDs 128002 through 128255
                              if 128002 + i not in self.special.values()})
 
         self.model = tiktoken.Encoding(
@@ -339,9 +344,9 @@ class Llama3Tokenizer:
             special_tokens=self.special,
         )
 
-    def encode(self, text, bos=False, eos=False, **kwargs):
+    def encode(self, text, bos=False, eos=False, allowed_special=None, **kwargs):
         ids = ([self.special["<|begin_of_text|>"]] if bos else []) \
-              + self.model.encode(text)
+              + self.model.encode(text, allowed_special=allowed_special or set())
         if eos:
             ids.append(self.special["<|end_of_text|>"])
         return ids
